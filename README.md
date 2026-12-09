@@ -1,5 +1,14 @@
 # neovim-autocomplete
 
+
+
+
+
+<img width="1000" height="415" alt="Screenshot From 2026-12-09 15-04-05" src="https://github.com/user-attachments/assets/55a96e5a-4157-47bd-99f1-c0625eb11865" />
+
+
+
+
 Ghost-text autocomplete for Neovim. A Lua plugin draws the suggestion. A Rust sidecar calls the provider you choose and streams the completion back over stdio.
 
 Typing stays on Neovim's main thread. The model call does not.
