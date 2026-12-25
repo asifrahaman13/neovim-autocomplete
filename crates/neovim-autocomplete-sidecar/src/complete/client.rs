@@ -1,4 +1,4 @@
-use super::{build_messages, clamp_completion, clamp_edit};
+use super::{Completion, build_messages, clamp_completion, clamp_edit};
 use crate::config::Config;
 use crate::models::CompleteParams;
 use crate::provider::{PrepareError, StreamSignal, consume_sse_line};
@@ -9,11 +9,19 @@ use thiserror::Error;
 use tokio::sync::oneshot;
 use tracing::debug;
 
-fn finish(raw: &str, params: &CompleteParams) -> String {
+fn finish(raw: &str, params: &CompleteParams) -> Completion {
     if params.instruction.trim().is_empty() {
-        clamp_completion(raw, &params.prefix, &params.suffix)
+        let mut done = clamp_completion(raw, &params.prefix, &params.suffix);
+        // JSON rejects a comma before a closing bracket.
+        if params.filetype == "json" && params.suffix.trim_start().starts_with(['}', ']']) {
+            done.text.truncate(done.text.trim_end_matches(',').len());
+        }
+        done
     } else {
-        clamp_edit(raw)
+        Completion {
+            text: clamp_edit(raw),
+            replace: 0,
+        }
     }
 }
 
@@ -57,8 +65,8 @@ impl CompletionClient {
         &self,
         params: CompleteParams,
         mut cancel_rx: oneshot::Receiver<()>,
-        mut on_partial: impl FnMut(&str),
-    ) -> Result<String, CompleteError> {
+        mut on_partial: impl FnMut(&Completion),
+    ) -> Result<Completion, CompleteError> {
         let messages = build_messages(&params);
         let prepared = self.config.prepare(&params, &messages).map_err(|err| {
             let status = match err {
@@ -142,9 +150,9 @@ impl CompletionClient {
                         });
                     }
                     StreamSignal::Done => {
-                        let text = finish(&out, &params);
-                        debug!(len = text.len(), "completion ready");
-                        return Ok(text);
+                        let done = finish(&out, &params);
+                        debug!(len = done.text.len(), "completion ready");
+                        return Ok(done);
                     }
                     StreamSignal::Delta => {
                         if out.len() >= 8
@@ -152,7 +160,7 @@ impl CompletionClient {
                                 || out.len().saturating_sub(last_partial_len) >= PARTIAL_EVERY)
                         {
                             let preview = finish(&out, &params);
-                            if !preview.is_empty() {
+                            if !preview.text.is_empty() {
                                 on_partial(&preview);
                                 last_partial_len = out.len();
                             }

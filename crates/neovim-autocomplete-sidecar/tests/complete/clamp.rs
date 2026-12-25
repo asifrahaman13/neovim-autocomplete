@@ -1,8 +1,8 @@
-use neovim_autocomplete_sidecar::complete::{clamp_completion, clamp_edit};
+use neovim_autocomplete_sidecar::complete::{clamp_completion, clamp_edit, closer_tail_len};
 
 fn check(prefix: &str, suffix: &str, raw: &str, want: &str) {
     assert_eq!(
-        clamp_completion(raw, prefix, suffix),
+        clamp_completion(raw, prefix, suffix).text,
         want,
         "prefix={prefix:?} suffix={suffix:?} raw={raw:?}"
     );
@@ -54,12 +54,41 @@ fn keeps_coincidental_single_characters() {
     check("foo(", "", "(a, b))", "(a, b))");
 }
 
+/// The line after accepting: `replace` bytes of the suffix are removed.
+fn accepted(prefix: &str, suffix: &str, raw: &str) -> String {
+    let done = clamp_completion(raw, prefix, suffix);
+    format!("{prefix}{}{}", done.text, &suffix[done.replace..])
+}
+
 #[test]
-fn drops_closers_that_follow_the_cursor() {
-    check("foo(", ")", "a, b)", "a, b");
-    check("foo(", ")", "bar()", "bar()");
-    check("x = \"", "\"", "hello\"", "hello");
-    check("fn f() {", "}", "\n    x();\n}", "\n    x();\n");
+fn closers_after_the_cursor_appear_once() {
+    let cases = [
+        ("foo(", ")", "a, b)", "foo(a, b)"),
+        ("foo(", ")", "bar()", "foo(bar())"),
+        ("foo(", ")", "a, b", "foo(a, b)"),
+        ("foo(bar(", "))", "x)", "foo(bar(x))"),
+        ("x = \"", "\"", "hello\"", "x = \"hello\""),
+        ("fn f() {", "}", "\n    x();\n}", "fn f() {\n    x();\n}"),
+        ("if (", ") {", "a) {", "if (a) {"),
+    ];
+    for (prefix, suffix, raw, want) in cases {
+        assert_eq!(accepted(prefix, suffix, raw), want, "raw={raw:?}");
+    }
+}
+
+#[test]
+fn writes_past_auto_paired_closers() {
+    let raw = "a: int, b: int) -> int:\n    return a + b";
+    let want = format!("def add({raw}");
+    assert_eq!(accepted("def add(", ")", raw), want);
+    assert_eq!(accepted("def add(", "):", raw), want);
+    assert_eq!(accepted("def add(", "):", "a, b"), "def add(a, b):");
+    assert_eq!(closer_tail_len("):\n    pass"), 2);
+    assert_eq!(closer_tail_len(") {"), 0);
+}
+
+#[test]
+fn drops_closer_lines_below_the_cursor() {
     check("fn f() {\n    ", "\n}\n", "x();\n}", "x();");
     check(
         "local function f()\n  ",
@@ -90,4 +119,31 @@ fn empty_stays_empty() {
 fn instruction_rows_keep_their_line_numbers() {
     let raw = "1|// local foo = 1\n2|// local bar = 2";
     assert!(clamp_edit(raw).starts_with("1|//"));
+}
+
+#[test]
+fn indented_body_gets_its_line_break() {
+    check("def f(n):", "", "    return n", "\n    return n");
+    check("x = a ?", "", " b", " b");
+}
+
+#[test]
+fn fits_inside_brackets() {
+    assert_eq!(accepted("map((x) => ", ")", "x * 2;"), "map((x) => x * 2)");
+    assert_eq!(accepted("Option<", "> {", "i32>"), "Option<i32> {");
+    assert_eq!(
+        accepted("Vec<", ">", "Box<dyn Fn() -> u8>"),
+        "Vec<Box<dyn Fn() -> u8>>"
+    );
+}
+
+#[test]
+fn does_not_repeat_the_block_opener() {
+    check("def f(n):", "", ":\n    return n", "\n    return n");
+}
+
+#[test]
+fn does_not_repeat_the_next_line() {
+    check("x = 1", "\ny = 2\n", "\ny = 2", "");
+    check("a = 0", "\ny = 2", "\nb = 1\ny = 2", "\nb = 1");
 }

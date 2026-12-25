@@ -1,7 +1,25 @@
+/// What accepting a suggestion does at the cursor.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Completion {
+    pub text: String,
+    /// Bytes after the cursor that `text` retypes, so accepting removes them.
+    pub replace: usize,
+}
+
+/// Length of the rest of the cursor line when it is only closers and
+/// punctuation, as auto-pairs leaves it. The model is not shown that part, so it
+/// can write past it: `def f(|)` becomes `a, b):` and a body.
+pub fn closer_tail_len(suffix: &str) -> usize {
+    let line = suffix.split('\n').next().unwrap_or("").trim_end();
+    let only = line.chars().all(|c| ")]}\"'`:;,".contains(c));
+    let closes = line.chars().any(|c| ")]}\"'`".contains(c));
+    if only && closes { line.len() } else { 0 }
+}
+
 /// Normalize model output into text that can be inserted at the cursor.
 ///
 /// Leading newlines and indentation are part of the insertion and are kept.
-pub fn clamp_completion(raw: &str, prefix: &str, suffix: &str) -> String {
+pub fn clamp_completion(raw: &str, prefix: &str, suffix: &str) -> Completion {
     let text = raw.replace("\r\n", "\n").replace("<CURSOR>", "");
     let text = if text.trim_start().starts_with("```") {
         strip_fences(&text)
@@ -9,10 +27,18 @@ pub fn clamp_completion(raw: &str, prefix: &str, suffix: &str) -> String {
         text
     };
     if text.trim().is_empty() {
-        return String::new();
+        return Completion::default();
     }
 
     let mut text = strip_overlap_with_prefix(&text, prefix);
+    // The block opener is already typed: `def f():` then `:\n    body`.
+    if prefix.ends_with(':') && text.starts_with(":\n") {
+        text.remove(0);
+    }
+    if opens_block(prefix) && (text.starts_with("  ") || text.starts_with('\t')) {
+        // An indented body without its line break.
+        text.insert(0, '\n');
+    }
     // Trailing spaces separate the insertion from text that follows on the line.
     let line_end = suffix.split('\n').next().unwrap_or("").trim().is_empty();
     let keep = if line_end {
@@ -23,16 +49,29 @@ pub fn clamp_completion(raw: &str, prefix: &str, suffix: &str) -> String {
     text.truncate(keep);
 
     // Runs after trimming: a newline left in front of a removed closer is needed.
-    strip_overlap_with_suffix(&mut text, suffix);
-    if text.trim().is_empty() {
-        return String::new();
+    // A statement terminator cannot precede a closer: `map((x) => x;)`.
+    if suffix.starts_with([')', ']', ',']) && !text.contains('\n') {
+        text.truncate(text.trim_end_matches(';').len());
     }
-    truncate_chars(text, 8_000)
+    let replace = reconcile_with_suffix(&mut text, suffix);
+    if text.trim().is_empty() {
+        return Completion::default();
+    }
+    Completion {
+        text: truncate_chars(text, 8_000),
+        replace,
+    }
 }
 
 /// Normalize SEARCH/REPLACE output for instruction edits.
 pub fn clamp_edit(raw: &str) -> String {
     truncate_chars(strip_fences(raw).trim().to_string(), 48_000)
+}
+
+/// True when the cursor sits right after something that opens an indented block.
+fn opens_block(prefix: &str) -> bool {
+    let line = prefix.rsplit('\n').next().unwrap_or("");
+    line.ends_with([':', '{'])
 }
 
 fn truncate_chars(mut text: String, max: usize) -> String {
@@ -86,24 +125,23 @@ fn strip_overlap_with_prefix(completion: &str, prefix: &str) -> String {
     completion.to_string()
 }
 
-/// Drop closers and line tails that already exist after the cursor.
-fn strip_overlap_with_suffix(text: &mut String, suffix: &str) {
+/// Make `text` agree with what already follows the cursor. Returns how many
+/// bytes after the cursor the insertion replaces; repeated lines further
+/// down are removed from `text` instead.
+fn reconcile_with_suffix(text: &mut String, suffix: &str) -> usize {
     let mut lines = suffix.split('\n');
     let rest = lines.next().unwrap_or("").trim_end();
 
-    let ends: Vec<usize> = rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
-    for &end in ends.iter().rev() {
-        let dup = &rest[..end];
-        if !text.ends_with(dup) {
-            continue;
-        }
-        if closes_unopened(text, dup) || (dup.len() >= 3 && dup == rest) {
-            text.truncate(text.len() - dup.len());
-            return;
-        }
+    if rest.len() >= 3 && text.ends_with(rest) {
+        text.truncate(text.len() - rest.len());
+        return 0;
+    }
+    let replace = retyped_len(text, rest);
+    if replace > 0 {
+        return replace;
     }
 
-    // Whole closing lines below the cursor, matched with their indentation.
+    // Lines that already follow the cursor line, matched with their indentation.
     let below: Vec<&str> = lines
         .map(str::trim_end)
         .filter(|line| !line.is_empty())
@@ -111,24 +149,76 @@ fn strip_overlap_with_suffix(text: &mut String, suffix: &str) {
     let own: Vec<&str> = text.split('\n').collect();
     for k in (1..=below.len().min(own.len().saturating_sub(1))).rev() {
         let tail = &own[own.len() - k..];
-        if tail == &below[..k] && tail.iter().all(|line| is_closer(line)) {
+        // Exact repeats only; very short lines must be closers to count.
+        if tail == &below[..k]
+            && tail
+                .iter()
+                .all(|line| is_closer(line) || line.trim().len() >= 4)
+        {
             let keep = own[..own.len() - k].join("\n");
             text.truncate(keep.trim_end().len());
-            return;
+            break;
         }
     }
+    0
 }
 
-/// True when `text` has more of one of `dup`'s closers than of its opener.
-fn closes_unopened(text: &str, dup: &str) -> bool {
-    let count = |c: char| text.matches(c).count();
-    dup.chars().any(|c| match c {
-        ')' => count(')') > count('('),
-        ']' => count(']') > count('['),
-        '}' => count('}') > count('{'),
-        '"' | '\'' | '`' => count(c) % 2 == 1,
-        _ => false,
-    })
+/// Leading bytes of `rest` whose closers `text` already supplies, because it
+/// closes brackets or quotes that were opened before the cursor.
+fn retyped_len(text: &str, rest: &str) -> usize {
+    let mut spare = [')', ']', '}', '>', '"', '\'', '`'].map(|c| (c, unopened(text, c)));
+    let mut len = 0;
+    for (i, c) in rest.char_indices() {
+        if let Some((_, count)) = spare.iter_mut().find(|(closer, _)| *closer == c) {
+            if *count == 0 {
+                break;
+            }
+            *count -= 1;
+            len = i + 1;
+        } else if !":;,".contains(c) {
+            break;
+        }
+    }
+    if len > 0 {
+        len += rest[len..]
+            .chars()
+            .take_while(|c| ":;,".contains(*c) && text.contains(*c))
+            .count();
+    }
+    len
+}
+
+/// How many of `closer` in `text` have no opener inside `text`.
+fn unopened(text: &str, closer: char) -> usize {
+    let opener = match closer {
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        // Arrows are not closing angle brackets.
+        '>' => {
+            return unopened(
+                &text
+                    .replace("->", "")
+                    .replace("=>", "")
+                    .replace('>', ")")
+                    .replace('<', "("),
+                ')',
+            );
+        }
+        quote => return text.matches(quote).count() % 2,
+    };
+    let (mut depth, mut extra) = (0usize, 0);
+    for c in text.chars() {
+        if c == opener {
+            depth += 1;
+        } else if c == closer {
+            match depth.checked_sub(1) {
+                Some(rest) => depth = rest,
+                None => extra += 1,
+            }
+        }
+    }
+    extra
 }
 
 fn is_closer(line: &str) -> bool {

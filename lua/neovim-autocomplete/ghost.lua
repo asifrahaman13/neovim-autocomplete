@@ -85,7 +85,7 @@ end
 
 ---@param buf integer
 ---@param text string
----@param anchor { row: integer, col: integer|nil, replace_line: boolean|nil, end_row: integer|nil }|nil
+---@param anchor { row: integer, col: integer|nil, replace_len: integer|nil, replace_line: boolean|nil, end_row: integer|nil }|nil
 function M.show(buf, text, anchor)
   if not text or text == "" then
     M.clear()
@@ -117,23 +117,28 @@ function M.show(buf, text, anchor)
     local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
     local start = vim.fn.strdisplaywidth(line:sub(1, col))
     local first = expand_tabs(buf, lines[1], start)
-    local tail = line:sub(col + 1)
+    local old = line:sub(col + 1)
+    local tail = old:sub((anchor and anchor.replace_len or 0) + 1)
     virt_pos = "inline"
-    if #lines > 1 then
-      for i = 2, #lines do
-        virt_lines[#virt_lines + 1] = { { expand_tabs(buf, lines[i], 0), "AutocompleteGhost" } }
-      end
-      -- Accept moves the text after the cursor to the last line. Show that: cover
-      -- it on this line and draw it after the last ghost line.
-      if tail ~= "" then
-        virt_pos = "overlay"
-        local pad = vim.fn.strdisplaywidth(tail, start) - vim.fn.strdisplaywidth(first)
-        first = first .. string.rep(" ", math.max(0, pad))
-        local last = virt_lines[#virt_lines]
-        last[#last + 1] = { expand_tabs(buf, tail, vim.fn.strdisplaywidth(last[1][1])), "Normal" }
-      end
+    for i = 2, #lines do
+      virt_lines[#virt_lines + 1] = { { expand_tabs(buf, lines[i], 0), "AutocompleteGhost" } }
     end
     virt_text = { { first, "AutocompleteGhost" } }
+    -- Accept removes the retyped closers and moves what is left after the last
+    -- line. Show that: cover the old text and draw what survives where it lands.
+    if old ~= "" and (tail ~= old or #lines > 1) then
+      virt_pos = "overlay"
+      local width = vim.fn.strdisplaywidth(first)
+      if #lines > 1 then
+        local last = virt_lines[#virt_lines]
+        last[#last + 1] = { expand_tabs(buf, tail, vim.fn.strdisplaywidth(last[1][1])), "Normal" }
+      else
+        virt_text[2] = { tail, "Normal" }
+        width = width + vim.fn.strdisplaywidth(tail)
+      end
+      local pad = vim.fn.strdisplaywidth(old, start) - width
+      virt_text[#virt_text + 1] = { string.rep(" ", math.max(0, pad)), "Normal" }
+    end
   end
 
   local opts = {
@@ -160,6 +165,7 @@ function M.show(buf, text, anchor)
     replace_line = anchor and anchor.replace_line or false,
     row = row,
     col = col,
+    replace_len = anchor and anchor.replace_len or 0,
     end_row = anchor and anchor.end_row or nil,
   }
 end
@@ -176,6 +182,7 @@ function M.accept()
   local anchor_row = state.row
   local end_row = state.end_row
   local anchor_col = state.col
+  local replace_len = state.replace_len or 0
   M.clear()
   if not vim.api.nvim_buf_is_valid(buf) then
     return false
@@ -213,7 +220,7 @@ function M.accept()
 
   local row, col = anchor_row, anchor_col
   local lines = vim.split(text, "\n", { plain = true })
-  vim.api.nvim_buf_set_text(buf, row, col, row, col, lines)
+  vim.api.nvim_buf_set_text(buf, row, col, row, col + replace_len, lines)
 
   local last = lines[#lines] or ""
   local new_row = row + (#lines - 1)

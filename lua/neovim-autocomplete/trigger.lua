@@ -115,6 +115,7 @@ function M.request_completion(opts)
     if not vim.deep_equal(vim.api.nvim_win_get_cursor(0), anchor.cursor) then
       return
     end
+    anchor.replace_len = resp.result and resp.result.replace or 0
     -- An empty final result clears a streamed preview.
     ghost.show(buf, resp.result and resp.result.text or "", anchor)
   end, gen)

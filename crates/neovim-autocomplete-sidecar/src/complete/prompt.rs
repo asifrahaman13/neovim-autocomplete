@@ -1,3 +1,4 @@
+use super::closer_tail_len;
 use crate::models::CompleteParams;
 use serde_json::{Value, json};
 
@@ -14,7 +15,14 @@ Whitespace is inserted exactly as you send it:
 Do not repeat code that already appears before or after <CURSOR>, including closing
 brackets, quotes and `end` keywords. Use only names the shown code supports.
 Finish the current statement, expression or block. Prefer a useful, coherent chunk
-over a one-token hint. If nothing useful should be inserted, return an empty string.";
+over a one-token hint. If nothing useful should be inserted, return an empty string.
+Code that is already complete, such as x = 1<CURSOR>, gets nothing or a new line.
+
+Examples, as code => reply (\\n in a reply stands for a real line break):
+def size(items: list)<CURSOR> => -> int:\\n    return len(items)
+def size(items: list) -> int:<CURSOR> => \\n    return len(items)
+const inc = (n) => <CURSOR> => n + 1;
+list.filter((n) => <CURSOR>) => n > 0";
 
 const MAX_PREFIX_CHARS: usize = 8_000;
 const MAX_SUFFIX_CHARS: usize = 2_500;
@@ -24,6 +32,7 @@ const MAX_NOTES_CHARS: usize = 1_500;
 pub fn build_messages(params: &CompleteParams) -> Vec<Value> {
     let prefix = tail_chars(&params.prefix, MAX_PREFIX_CHARS);
     let suffix = head_chars(&params.suffix, MAX_SUFFIX_CHARS);
+    let suffix = &suffix[closer_tail_len(suffix)..];
 
     if !params.instruction.trim().is_empty() && !params.numbered.is_empty() {
         let start = if params.range_start == 0 {

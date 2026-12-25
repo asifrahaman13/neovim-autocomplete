@@ -107,7 +107,7 @@ The sidecar truncates the prefix to its tail and the suffix to its head so the c
 
 ### Clamp
 
-Leading newlines and indentation are kept. Markdown fences and an echoed `<CURSOR>` are removed. Text repeated from before the cursor is stripped when it starts on a token boundary and is at least three characters or the whole current line. Closing brackets, quotes, and closer lines that already follow the cursor are dropped. The result is capped at 8000 characters.
+Leading newlines and indentation are kept. Markdown fences and an echoed `<CURSOR>` are removed. Text repeated from before the cursor is stripped when it starts on a token boundary and is at least three characters or the whole current line. When only closers and punctuation follow the cursor on its line (auto-pairs), the model is not shown them. If its insertion closes those brackets or quotes itself, the response's `replace` field says how many bytes after the cursor accept removes. Lines repeated from below the cursor are dropped. A body returned without its line break after `:` or `{` gets one, and a `;` before a closing bracket is removed. The result is capped at 8000 characters.
 
 ### Partial events
 

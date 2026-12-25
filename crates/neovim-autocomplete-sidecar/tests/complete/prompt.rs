@@ -74,3 +74,12 @@ fn cursor_marker_sits_at_the_insertion_point() {
     assert!(user.contains("4 spaces"));
     assert!(user.contains("expected expression"));
 }
+
+#[test]
+fn hides_auto_paired_closers_from_the_model() {
+    let mut sample = params("def add(", "python");
+    sample.suffix = "):\n".into();
+    let messages = build_messages(&sample);
+    let user = messages[1]["content"].as_str().unwrap();
+    assert!(user.contains("def add(<CURSOR>\n"));
+}
