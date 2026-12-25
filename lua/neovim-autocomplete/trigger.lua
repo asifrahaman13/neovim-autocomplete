@@ -27,6 +27,27 @@ function M.stop_debounce()
   end
 end
 
+---Drop the ghost, the pending timer and the request in flight.
+function M.invalidate()
+  M.stop_debounce()
+  state.edit_gen = state.edit_gen + 1
+  state.anchor = nil
+  sidecar.cancel_inflight()
+  ghost.clear()
+end
+
+---A completion belongs to the cursor position it was requested at.
+function M.on_cursor_moved()
+  local anchor = state.anchor
+  if not anchor then
+    return
+  end
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  if row ~= anchor.cursor[1] or col ~= anchor.cursor[2] then
+    M.invalidate()
+  end
+end
+
 ---@param opts { manual?: boolean, gen: integer }
 function M.request_completion(opts)
   if not state.config.enabled then
@@ -55,11 +76,21 @@ function M.request_completion(opts)
 
   local buf = vim.api.nvim_get_current_buf()
   local gen = opts.gen
+  local anchor = {
+    row = ctx.row,
+    col = ctx.col,
+    cursor = vim.api.nvim_win_get_cursor(0),
+    tick = vim.api.nvim_buf_get_changedtick(buf),
+  }
+  state.anchor = anchor
   local id = sidecar.request("complete", {
     prefix = ctx.prefix,
     suffix = ctx.suffix,
     filetype = ctx.filetype,
     filepath = ctx.filepath,
+    header = ctx.header,
+    indent = ctx.indent,
+    diagnostics = ctx.diagnostics,
     max_tokens = state.config.max_tokens,
   }, function(resp)
     if not state.config.enabled or gen ~= state.edit_gen then
@@ -77,10 +108,15 @@ function M.request_completion(opts)
     if not opts.manual and vim.fn.mode() ~= "i" then
       return
     end
-    local text = resp.result and resp.result.text or ""
-    if text ~= "" then
-      ghost.show(buf, text)
+    -- The buffer or cursor can change without an autocmd having run yet.
+    if vim.api.nvim_buf_get_changedtick(buf) ~= anchor.tick then
+      return
     end
+    if not vim.deep_equal(vim.api.nvim_win_get_cursor(0), anchor.cursor) then
+      return
+    end
+    -- An empty final result clears a streamed preview.
+    ghost.show(buf, resp.result and resp.result.text or "", anchor)
   end, gen)
 
   state.inflight_id = id
@@ -92,6 +128,7 @@ function M.on_text_changed()
     return
   end
   state.edit_gen = state.edit_gen + 1
+  state.anchor = nil
   sidecar.drop_inflight_ui()
   ghost.clear()
 

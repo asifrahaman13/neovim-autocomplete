@@ -1,4 +1,4 @@
-use super::{build_messages, clamp_completion, clamp_output};
+use super::{build_messages, clamp_completion, clamp_edit};
 use crate::config::Config;
 use crate::models::CompleteParams;
 use crate::provider::{PrepareError, StreamSignal, consume_sse_line};
@@ -11,9 +11,9 @@ use tracing::debug;
 
 fn finish(raw: &str, params: &CompleteParams) -> String {
     if params.instruction.trim().is_empty() {
-        clamp_completion(raw, &params.prefix)
+        clamp_completion(raw, &params.prefix, &params.suffix)
     } else {
-        clamp_output(raw, &params.prefix, false)
+        clamp_edit(raw)
     }
 }
 

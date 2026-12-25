@@ -112,7 +112,7 @@ pub async fn run(client: CompletionClient, interactive: bool) -> Result<(), Serv
                     let partial_out = out.clone();
                     let partial_provider = provider.clone();
                     let result = client
-                        .complete(params, cancel_rx, move |text| {
+                        .complete(*params, cancel_rx, move |text| {
                             let _ = partial_out.send(
                                 serde_json::to_string(&Response::ok(
                                     partial_id.clone(),

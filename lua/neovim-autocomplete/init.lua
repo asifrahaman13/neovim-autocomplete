@@ -17,9 +17,7 @@ end
 
 local function dismiss()
   if ghost.text() then
-    state.edit_gen = state.edit_gen + 1
-    sidecar.cancel_inflight()
-    ghost.clear()
+    trigger.invalidate()
   end
 end
 
@@ -33,19 +31,21 @@ local function attach_autocmds()
     return
   end
 
-  vim.api.nvim_create_autocmd("TextChangedI", {
+  -- TextChangedP is TextChangedI while the popup menu is open.
+  vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
     group = state.augroup,
     callback = trigger.on_text_changed,
   })
 
-  vim.api.nvim_create_autocmd({ "InsertLeave", "BufLeave" }, {
+  -- TextChanged covers normal-mode edits under a manually requested ghost.
+  vim.api.nvim_create_autocmd({ "InsertLeave", "BufLeave", "TextChanged" }, {
     group = state.augroup,
-    callback = function()
-      trigger.stop_debounce()
-      state.edit_gen = state.edit_gen + 1
-      sidecar.cancel_inflight()
-      ghost.clear()
-    end,
+    callback = trigger.invalidate,
+  })
+
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+    group = state.augroup,
+    callback = trigger.on_cursor_moved,
   })
 end
 

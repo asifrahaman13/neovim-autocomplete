@@ -4,10 +4,19 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Request {
-    Ping { id: String },
-    Complete { id: String, params: CompleteParams },
-    Cancel { id: String },
-    Shutdown { id: String },
+    Ping {
+        id: String,
+    },
+    Complete {
+        id: String,
+        params: Box<CompleteParams>,
+    },
+    Cancel {
+        id: String,
+    },
+    Shutdown {
+        id: String,
+    },
 }
 
 /// Fill-in-the-middle window around the cursor.
@@ -17,6 +26,15 @@ pub struct CompleteParams {
     pub suffix: String,
     pub filetype: String,
     pub filepath: String,
+    /// First lines of the file (imports), when `prefix` does not reach them.
+    #[serde(default)]
+    pub header: String,
+    /// Indent unit of the buffer, for example `4 spaces`.
+    #[serde(default)]
+    pub indent: String,
+    /// Diagnostics on lines near the cursor.
+    #[serde(default)]
+    pub diagnostics: String,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     /// Optional user instruction from the prompt float. Empty for inline completion.

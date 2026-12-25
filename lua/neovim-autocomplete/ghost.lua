@@ -2,7 +2,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("neovim_autocomplete_ghost")
 
----@type { buf: integer, text: string, mark: integer, replace_line: boolean|nil, row: integer|nil, end_row: integer|nil }|nil
+---@type { buf: integer, text: string, mark: integer, replace_line: boolean|nil, row: integer|nil, col: integer|nil, end_row: integer|nil }|nil
 local state = nil
 local hl_ready = false
 
@@ -67,9 +67,25 @@ function M.show_edits(buf, hunks)
   state = { buf = buf, text = "edits", marks = marks, hunks = hunks }
 end
 
+---Virtual text draws a raw tab as `^I`, so expand tabs to their screen width.
+local function expand_tabs(buf, line, start)
+  local tabstop = vim.bo[buf].tabstop
+  local out, width = {}, start
+  for i, part in ipairs(vim.split(line, "\t", { plain = true })) do
+    if i > 1 then
+      local pad = tabstop - width % tabstop
+      out[#out + 1] = string.rep(" ", pad)
+      width = width + pad
+    end
+    out[#out + 1] = part
+    width = width + vim.fn.strdisplaywidth(part)
+  end
+  return table.concat(out)
+end
+
 ---@param buf integer
 ---@param text string
----@param anchor { row: integer, replace_line: boolean }|nil
+---@param anchor { row: integer, col: integer|nil, replace_line: boolean|nil, end_row: integer|nil }|nil
 function M.show(buf, text, anchor)
   if not text or text == "" then
     M.clear()
@@ -83,36 +99,48 @@ function M.show(buf, text, anchor)
   local row, col
   if anchor then
     row = anchor.row
-    col = 0
+    col = anchor.col or 0
   else
     row, col = unpack(vim.api.nvim_win_get_cursor(0))
     row = row - 1
   end
 
   local lines = vim.split(text, "\n", { plain = true })
-  local first = lines[1] or ""
-  local virt_lines = nil
-  local virt_text = { { first, "AutocompleteGhost" } }
-  local virt_pos = "inline"
+  local virt_lines = {}
+  local virt_text = nil
+  local virt_pos = nil
   if anchor and anchor.replace_line then
-    virt_text = nil
-    virt_pos = nil
-    virt_lines = {}
     for i = 1, #lines do
       virt_lines[#virt_lines + 1] = { { lines[i], "AutocompleteGhost" } }
     end
-  elseif #lines > 1 then
-    virt_lines = {}
-    for i = 2, #lines do
-      virt_lines[#virt_lines + 1] = { { lines[i], "AutocompleteGhost" } }
+  else
+    local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+    local start = vim.fn.strdisplaywidth(line:sub(1, col))
+    local first = expand_tabs(buf, lines[1], start)
+    local tail = line:sub(col + 1)
+    virt_pos = "inline"
+    if #lines > 1 then
+      for i = 2, #lines do
+        virt_lines[#virt_lines + 1] = { { expand_tabs(buf, lines[i], 0), "AutocompleteGhost" } }
+      end
+      -- Accept moves the text after the cursor to the last line. Show that: cover
+      -- it on this line and draw it after the last ghost line.
+      if tail ~= "" then
+        virt_pos = "overlay"
+        local pad = vim.fn.strdisplaywidth(tail, start) - vim.fn.strdisplaywidth(first)
+        first = first .. string.rep(" ", math.max(0, pad))
+        local last = virt_lines[#virt_lines]
+        last[#last + 1] = { expand_tabs(buf, tail, vim.fn.strdisplaywidth(last[1][1])), "Normal" }
+      end
     end
+    virt_text = { { first, "AutocompleteGhost" } }
   end
 
   local opts = {
     id = state and state.buf == buf and state.mark or nil,
     hl_mode = "combine",
     priority = 100,
-    virt_lines = virt_lines,
+    virt_lines = #virt_lines > 0 and virt_lines or nil,
     virt_lines_above = false,
   }
   if virt_text then
@@ -130,7 +158,8 @@ function M.show(buf, text, anchor)
     text = text,
     mark = mark,
     replace_line = anchor and anchor.replace_line or false,
-    row = anchor and anchor.row or nil,
+    row = row,
+    col = col,
     end_row = anchor and anchor.end_row or nil,
   }
 end
@@ -146,6 +175,7 @@ function M.accept()
   local replace_line = state.replace_line
   local anchor_row = state.row
   local end_row = state.end_row
+  local anchor_col = state.col
   M.clear()
   if not vim.api.nvim_buf_is_valid(buf) then
     return false
@@ -181,8 +211,7 @@ function M.accept()
     return true
   end
 
-  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-  row = row - 1
+  local row, col = anchor_row, anchor_col
   local lines = vim.split(text, "\n", { plain = true })
   vim.api.nvim_buf_set_text(buf, row, col, row, col, lines)
 

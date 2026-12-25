@@ -14,6 +14,9 @@ fn params(prefix: &str, filetype: &str) -> CompleteParams {
         range_start: 0,
         range_end: 0,
         numbered: String::new(),
+        header: String::new(),
+        indent: String::new(),
+        diagnostics: String::new(),
     }
 }
 
@@ -22,7 +25,7 @@ fn truncates_long_prefix_from_tail() {
     let prefix = "a".repeat(12_000);
     let messages = build_messages(&params(&prefix, "rust"));
     let user = messages[1]["content"].as_str().unwrap();
-    assert!(user.contains("<PREFIX>"));
+    assert!(user.contains("<CURSOR>"));
     assert!(user.len() < prefix.len());
 }
 
@@ -55,4 +58,19 @@ fn lua_instruction_uses_lua_comment_token() {
     let messages = build_messages(&sample);
     let user = messages[1]["content"].as_str().unwrap();
     assert!(user.contains("-- "));
+}
+
+#[test]
+fn cursor_marker_sits_at_the_insertion_point() {
+    let mut sample = params("fn main() {\n    let x = ", "rust");
+    sample.suffix = ";\n}".into();
+    sample.header = "use std::fs;".into();
+    sample.indent = "4 spaces".into();
+    sample.diagnostics = "line 2: expected expression".into();
+    let messages = build_messages(&sample);
+    let user = messages[1]["content"].as_str().unwrap();
+    assert!(user.contains("    let x = <CURSOR>;\n}"));
+    assert!(user.contains("use std::fs;"));
+    assert!(user.contains("4 spaces"));
+    assert!(user.contains("expected expression"));
 }

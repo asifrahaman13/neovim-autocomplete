@@ -1,25 +1,44 @@
-/// Normalize model output into insertable ghost text.
-pub fn clamp_completion(raw: &str, prefix: &str) -> String {
-    clamp_output(raw, prefix, true)
+/// Normalize model output into text that can be inserted at the cursor.
+///
+/// Leading newlines and indentation are part of the insertion and are kept.
+pub fn clamp_completion(raw: &str, prefix: &str, suffix: &str) -> String {
+    let text = raw.replace("\r\n", "\n").replace("<CURSOR>", "");
+    let text = if text.trim_start().starts_with("```") {
+        strip_fences(&text)
+    } else {
+        text
+    };
+    if text.trim().is_empty() {
+        return String::new();
+    }
+
+    let mut text = strip_overlap_with_prefix(&text, prefix);
+    // Trailing spaces separate the insertion from text that follows on the line.
+    let line_end = suffix.split('\n').next().unwrap_or("").trim().is_empty();
+    let keep = if line_end {
+        text.trim_end().len()
+    } else {
+        text.trim_end_matches('\n').len()
+    };
+    text.truncate(keep);
+
+    // Runs after trimming: a newline left in front of a removed closer is needed.
+    strip_overlap_with_suffix(&mut text, suffix);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    truncate_chars(text, 8_000)
 }
 
-/// `strip_overlap` is for inline completion only. Instruction rows start with
-/// `12|...`, and that leading number is also how many source lines end, so
-/// overlap stripping deletes the line marker and the edit cannot be applied.
-pub fn clamp_output(raw: &str, prefix: &str, strip_overlap: bool) -> String {
-    let mut text = raw.trim_start().to_string();
-    text = strip_fences(&text);
-    text = text.trim_start().to_string();
-    if strip_overlap {
-        text = strip_overlap_with_prefix(&text, prefix);
-    }
-    trim_trailing_blank_lines(&mut text);
+/// Normalize SEARCH/REPLACE output for instruction edits.
+pub fn clamp_edit(raw: &str) -> String {
+    truncate_chars(strip_fences(raw).trim().to_string(), 48_000)
+}
 
-    let max_chars = if strip_overlap { 8_000 } else { 48_000 };
-    if text.chars().count() > max_chars {
-        text = text.chars().take(max_chars).collect();
+fn truncate_chars(mut text: String, max: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(max) {
+        text.truncate(end);
     }
-
     text
 }
 
@@ -44,30 +63,84 @@ fn strip_fences(text: &str) -> String {
     body[..end].join("\n")
 }
 
+/// Drop text the model repeated from before the cursor.
+///
+/// A short match is usually coincidence (`fo` + `o_bar`), so it must start on a
+/// token boundary and be three characters long or be the whole current line.
 fn strip_overlap_with_prefix(completion: &str, prefix: &str) -> String {
-    if completion.is_empty() || prefix.is_empty() {
-        return completion.to_string();
-    }
-
-    let prefix_tail: Vec<char> = {
-        let chars: Vec<char> = prefix.chars().collect();
-        let n = chars.len().min(200);
-        chars[chars.len() - n..].to_vec()
-    };
+    let prefix: Vec<char> = prefix.chars().collect();
     let comp: Vec<char> = completion.chars().collect();
-    let max = comp.len().min(prefix_tail.len());
+    let line_len = prefix.iter().rev().take_while(|c| **c != '\n').count();
+    let max = comp.len().min(prefix.len()).min(500);
 
     for n in (1..=max).rev() {
-        if prefix_tail.ends_with(&comp[..n]) {
+        let start = prefix.len() - n;
+        if prefix[start..] != comp[..n] {
+            continue;
+        }
+        let mid_token = start > 0 && is_word(prefix[start - 1]) && is_word(comp[0]);
+        if !mid_token && (n >= 3 || n == line_len) {
             return comp[n..].iter().collect();
         }
     }
     completion.to_string()
 }
 
-fn trim_trailing_blank_lines(text: &mut String) {
-    while text.ends_with('\n') {
-        text.pop();
+/// Drop closers and line tails that already exist after the cursor.
+fn strip_overlap_with_suffix(text: &mut String, suffix: &str) {
+    let mut lines = suffix.split('\n');
+    let rest = lines.next().unwrap_or("").trim_end();
+
+    let ends: Vec<usize> = rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    for &end in ends.iter().rev() {
+        let dup = &rest[..end];
+        if !text.ends_with(dup) {
+            continue;
+        }
+        if closes_unopened(text, dup) || (dup.len() >= 3 && dup == rest) {
+            text.truncate(text.len() - dup.len());
+            return;
+        }
     }
-    *text = text.trim_end().to_string();
+
+    // Whole closing lines below the cursor, matched with their indentation.
+    let below: Vec<&str> = lines
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let own: Vec<&str> = text.split('\n').collect();
+    for k in (1..=below.len().min(own.len().saturating_sub(1))).rev() {
+        let tail = &own[own.len() - k..];
+        if tail == &below[..k] && tail.iter().all(|line| is_closer(line)) {
+            let keep = own[..own.len() - k].join("\n");
+            text.truncate(keep.trim_end().len());
+            return;
+        }
+    }
+}
+
+/// True when `text` has more of one of `dup`'s closers than of its opener.
+fn closes_unopened(text: &str, dup: &str) -> bool {
+    let count = |c: char| text.matches(c).count();
+    dup.chars().any(|c| match c {
+        ')' => count(')') > count('('),
+        ']' => count(']') > count('['),
+        '}' => count('}') > count('{'),
+        '"' | '\'' | '`' => count(c) % 2 == 1,
+        _ => false,
+    })
+}
+
+fn is_closer(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("</")
+        || matches!(
+            line.trim_end_matches([';', ',', ')']),
+            "end" | "fi" | "done" | "esac"
+        )
+        || (!line.is_empty() && line.chars().all(|c| "})];,".contains(c)))
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }

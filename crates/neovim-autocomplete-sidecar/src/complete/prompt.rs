@@ -3,20 +3,23 @@ use serde_json::{Value, json};
 
 const SYSTEM: &str = "\
 You are a code completion engine embedded in an editor (Copilot-style).
-Return ONLY the exact text that should be inserted at the cursor.
-No markdown fences, no prose, no surrounding quotes, no explanations.
+The code contains one <CURSOR> marker. Your reply replaces that marker byte for byte.
+Return ONLY the inserted text: no markdown fences, prose, quotes or <CURSOR> marker.
 
-Complete the current syntactic unit fully when possible:
-- finish the current statement/expression, or
-- fill the rest of the current function/method/block body, or
-- complete the obvious multi-line structure the user started.
+Whitespace is inserted exactly as you send it:
+- If the insertion belongs on a new line, start with a newline and the full indentation.
+- The text before <CURSOR> on its line is already typed. Do not repeat it or its indentation.
+- Indent every following line to match the file.
 
-Prefer a useful, coherent chunk over a tiny one-token hint.
-Do not repeat code that already appears immediately before the cursor.
-If nothing useful should be inserted, return an empty string.";
+Do not repeat code that already appears before or after <CURSOR>, including closing
+brackets, quotes and `end` keywords. Use only names the shown code supports.
+Finish the current statement, expression or block. Prefer a useful, coherent chunk
+over a one-token hint. If nothing useful should be inserted, return an empty string.";
 
 const MAX_PREFIX_CHARS: usize = 8_000;
 const MAX_SUFFIX_CHARS: usize = 2_500;
+const MAX_HEADER_CHARS: usize = 2_000;
+const MAX_NOTES_CHARS: usize = 1_500;
 
 pub fn build_messages(params: &CompleteParams) -> Vec<Value> {
     let prefix = tail_chars(&params.prefix, MAX_PREFIX_CHARS);
@@ -68,7 +71,7 @@ pub fn build_messages(params: &CompleteParams) -> Vec<Value> {
     }
 
     let task = if params.instruction.trim().is_empty() {
-        "Write the continuation only.".to_string()
+        "Write the insertion only.".to_string()
     } else {
         format!(
             "Apply this instruction at <CURSOR> and return only the text to insert:\n{}",
@@ -76,21 +79,31 @@ pub fn build_messages(params: &CompleteParams) -> Vec<Value> {
         )
     };
 
-    let user = format!(
-        "Complete at <CURSOR> for a `{filetype}` file `{filepath}`.\n\
-         {task}\n\n\
-         <PREFIX>\n{prefix}\n</PREFIX>\n\
-         <CURSOR>\n\
-         <SUFFIX>\n{suffix}\n</SUFFIX>",
+    let mut user = format!(
+        "Complete at <CURSOR> for a `{filetype}` file `{filepath}`.\n{task}\n",
         filetype = params.filetype,
         filepath = if params.filepath.is_empty() {
             "<unnamed>"
         } else {
             params.filepath.as_str()
         },
-        prefix = prefix,
-        suffix = suffix,
     );
+    if !params.indent.is_empty() {
+        user.push_str(&format!("Indent unit: {}.\n", params.indent));
+    }
+    if !params.header.is_empty() {
+        let header = head_chars(&params.header, MAX_HEADER_CHARS);
+        user.push_str(&format!(
+            "\nStart of the file, for reference only:\n<HEADER>\n{header}\n</HEADER>\n"
+        ));
+    }
+    if !params.diagnostics.is_empty() {
+        let notes = head_chars(&params.diagnostics, MAX_NOTES_CHARS);
+        user.push_str(&format!(
+            "\nDiagnostics near the cursor:\n<DIAGNOSTICS>\n{notes}\n</DIAGNOSTICS>\n"
+        ));
+    }
+    user.push_str(&format!("\n<CODE>\n{prefix}<CURSOR>{suffix}\n</CODE>"));
 
     vec![
         json!({"role": "system", "content": SYSTEM}),

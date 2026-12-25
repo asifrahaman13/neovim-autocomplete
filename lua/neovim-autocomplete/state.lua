@@ -13,6 +13,9 @@ return {
   ---@type integer|nil
   augroup = nil,
   edit_gen = 0,
+  ---Where the current request or ghost applies.
+  ---@type { row: integer, col: integer, cursor: integer[], tick: integer }|nil
+  anchor = nil,
   ---@type uv.uv_timer_t|nil
   debounce_timer = nil,
   stdout_buf = "",

@@ -32,11 +32,13 @@ There is no public Cursor tab-completion API. `provider.rs` turns one prompt int
 
 ## What Lua is allowed to do
 
-`TextChangedI` only increments a generation, drops in-flight UI callbacks, clears the ghost, and restarts one libuv timer. It does not read the buffer and it does not talk to the sidecar.
+`TextChangedI` and `TextChangedP` (popup menu open) only increment a generation, drops in-flight UI callbacks, clears the ghost, and restarts one libuv timer. It does not read the buffer and it does not talk to the sidecar.
 
 When that timer fires after `debounce_ms` (default 200) and the generation is still current, Lua captures prefix and suffix and sends one `complete` request.
 
-`InsertLeave` and `BufLeave` stop the timer, invalidate the generation, cancel the in-flight id, and clear the ghost.
+A request is tied to the cursor position and `changedtick` it was made at. Moving the cursor drops it.
+
+`InsertLeave`, `BufLeave`, and `TextChanged` stop the timer, invalidate the generation, cancel the in-flight id, and clear the ghost.
 
 Disable (`<leader>tg` or `:AutocompleteToggle`) stops the timer, clears autocmds, deletes the ghost, and `jobstop`s the sidecar. A flag alone is not enough: stdout callbacks would keep arriving on the UI thread.
 
@@ -44,25 +46,28 @@ The sidecar is not started at `setup()`. It starts on the first `ping` or `compl
 
 ## Context
 
-`lua/neovim-autocomplete/context.lua` reads a window of lines around the cursor, not the whole buffer. It returns:
+`lua/neovim-autocomplete/context.lua` reads a window of the current buffer around the cursor. It returns:
 
 | Field | Meaning | Cap |
 |---|---|---|
-| `prefix` | Text before the cursor | `max_prefix` (8000 bytes) |
-| `suffix` | Text after the cursor | `max_suffix` (2500 bytes) |
+| `prefix` | Text before the insertion point, starting on a whole line | `max_prefix` (8000 bytes) |
+| `suffix` | Text after it, ending on a whole line | `max_suffix` (2500 bytes) |
+| `header` | Start of the file (imports), when `prefix` does not reach it | 40 lines, 1500 bytes |
+| `indent` | `tabs` or `N spaces` | |
+| `diagnostics` | Diagnostics within 5 lines of the cursor | 5 entries, 200 bytes each |
 | `filetype` | Current buffer filetype | |
-| `filepath` | Buffer name | |
+| `filepath` | Buffer name, relative to the working directory or `~` | |
 | `max_tokens` | Output budget | `max_tokens` (1024 by default; sidecar clamps to 32–1024) |
 
-Other files, LSP symbols, and treesitter scopes are not included.
+In normal mode the insertion point is after the character under the cursor. All of these fields are sent to the provider. Other files, LSP symbols, and treesitter scopes are not included.
 
 ## Ghost text
 
-`lua/neovim-autocomplete/ghost.lua` stores one extmark in the `neovim_autocomplete_ghost` namespace. The first line is `virt_text` with `virt_text_pos = "inline"`, so the suggestion is drawn after the cursor rather than painted over the cell being edited. Extra lines use `virt_lines`.
+`lua/neovim-autocomplete/ghost.lua` stores one extmark in the `neovim_autocomplete_ghost` namespace. The first line is `virt_text` with `virt_text_pos = "inline"`, so the suggestion is drawn after the cursor rather than painted over the cell being edited. Extra lines use `virt_lines`. For a multi-line suggestion with text after the cursor, that text is covered on the first line and drawn after the last one, which is where accept puts it.
 
 The highlight is `AutocompleteGhost` (light foreground, italic, no background). A background color on this mark reads as a dark flash when the mark is created and deleted.
 
-Accept (`Alt-l` by default) inserts the stored text at the cursor and moves the cursor to the end. Dismiss (`Ctrl-]`) drops the mark and invalidates the generation.
+Accept (`Alt-l` by default) inserts the stored text at the position it was requested for and moves the cursor to the end. Dismiss (`Ctrl-]`) drops the mark and invalidates the generation.
 
 Streaming updates call `show` again with the same extmark id so the mark is replaced in place. Updates are applied only when the response generation still matches the current edit generation and the plugin is enabled. Stale lines are discarded in the stdout callback before `vim.schedule`.
 
@@ -88,25 +93,21 @@ A new `complete` cancels every in-flight completion. The Lua side also only keep
 
 ### Prompt
 
-The system message tells the model to return only the insertion, with no fences and no commentary, and to finish the current statement or block when that is the obvious continuation.
+The system message tells the model that its reply replaces one `<CURSOR>` marker byte for byte, including newlines and indentation, and must not repeat surrounding code.
 
-The user message is a fill-in-the-middle frame:
+The user message carries the file type and path, indent unit, file header, and diagnostics, then the code with the marker at the insertion point:
 
 ```text
-<PREFIX>
-…text before cursor…
-</PREFIX>
-<CURSOR>
-<SUFFIX>
-…text after cursor…
-</SUFFIX>
+<CODE>
+…text before cursor…<CURSOR>…text after cursor…
+</CODE>
 ```
 
 The sidecar truncates the prefix to its tail and the suffix to its head so the cursor neighborhood survives the cap.
 
 ### Clamp
 
-Model text is trimmed, markdown fences are removed, and a leading overlap with the prefix tail is stripped so the ghost does not repeat characters the user already typed. The result is capped at 8000 characters.
+Leading newlines and indentation are kept. Markdown fences and an echoed `<CURSOR>` are removed. Text repeated from before the cursor is stripped when it starts on a token boundary and is at least three characters or the whole current line. Closing brackets, quotes, and closer lines that already follow the cursor are dropped. The result is capped at 8000 characters.
 
 ### Partial events
 
