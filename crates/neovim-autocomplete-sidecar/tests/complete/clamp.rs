@@ -147,3 +147,22 @@ fn does_not_repeat_the_next_line() {
     check("x = 1", "\ny = 2\n", "\ny = 2", "");
     check("a = 0", "\ny = 2", "\nb = 1\ny = 2", "\nb = 1");
 }
+
+#[test]
+fn does_not_leave_the_old_return_type_behind() {
+    let raw = "a: int, b: int) -> int:\n    return a + b";
+    let want = format!("def add({raw}");
+    for suffix in [") -> int:", ") -> None:", "):", ")"] {
+        assert_eq!(accepted("def add(", suffix, raw), want, "suffix={suffix:?}");
+    }
+    let body = "(a) -> int:\n    return a";
+    assert_eq!(
+        accepted("def add", " -> int:", body),
+        format!("def add{body}")
+    );
+    assert_eq!(
+        accepted("if (", ") {", "a) {\n    b();"),
+        "if (a) {\n    b();"
+    );
+    assert_eq!(accepted("foo(", ") + 1", "x)"), "foo(x) + 1");
+}

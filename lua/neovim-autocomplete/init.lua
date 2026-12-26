@@ -32,7 +32,7 @@ local function attach_autocmds()
   end
 
   -- TextChangedP is TextChangedI while the popup menu is open.
-  vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
+  vim.api.nvim_create_autocmd({ "InsertEnter", "TextChangedI", "TextChangedP" }, {
     group = state.augroup,
     callback = trigger.on_text_changed,
   })

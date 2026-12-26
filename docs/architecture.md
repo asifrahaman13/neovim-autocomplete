@@ -32,11 +32,11 @@ There is no public Cursor tab-completion API. `provider.rs` turns one prompt int
 
 ## What Lua is allowed to do
 
-`TextChangedI` and `TextChangedP` (popup menu open) only increment a generation, drops in-flight UI callbacks, clears the ghost, and restarts one libuv timer. It does not read the buffer and it does not talk to the sidecar.
+`InsertEnter`, `TextChangedI`, `TextChangedP` (popup menu open), and `CursorMovedI` only increment a generation, drops in-flight UI callbacks, clears the ghost, and restarts one libuv timer. It does not read the buffer and it does not talk to the sidecar.
 
 When that timer fires after `debounce_ms` (default 200) and the generation is still current, Lua captures prefix and suffix and sends one `complete` request.
 
-A request is tied to the cursor position and `changedtick` it was made at. Moving the cursor drops it.
+A request is tied to the cursor position and `changedtick` it was made at. Moving the cursor drops it, and in insert mode asks again for the new position.
 
 `InsertLeave`, `BufLeave`, and `TextChanged` stop the timer, invalidate the generation, cancel the in-flight id, and clear the ghost.
 

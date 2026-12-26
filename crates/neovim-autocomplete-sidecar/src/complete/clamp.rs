@@ -137,6 +137,9 @@ fn reconcile_with_suffix(text: &mut String, suffix: &str) -> usize {
         return 0;
     }
     let replace = retyped_len(text, rest);
+    if rewrites_line(text, rest, replace) {
+        return rest.len();
+    }
     if replace > 0 {
         return replace;
     }
@@ -161,6 +164,21 @@ fn reconcile_with_suffix(text: &mut String, suffix: &str) -> usize {
         }
     }
     0
+}
+
+/// True when `text` already contains its own version of everything left on the
+/// cursor line, such as a return type, so none of the old text may survive.
+fn rewrites_line(text: &str, rest: &str, retyped: usize) -> bool {
+    let first = text.split('\n').next().unwrap_or("").trim_end();
+    let old = rest.trim();
+    // Written past the line: the old text would otherwise land after the body.
+    let restated = text.contains('\n') && old.len() >= 3 && first.contains(old);
+    // Closes the bracket and opens the block itself: `a) -> str:` over `) -> int:`.
+    let reopened = retyped > 0
+        && [':', '{']
+            .iter()
+            .any(|&c| old.ends_with(c) && first.ends_with(c));
+    restated || reopened
 }
 
 /// Leading bytes of `rest` whose closers `text` already supplies, because it

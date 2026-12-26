@@ -36,18 +36,6 @@ function M.invalidate()
   ghost.clear()
 end
 
----A completion belongs to the cursor position it was requested at.
-function M.on_cursor_moved()
-  local anchor = state.anchor
-  if not anchor then
-    return
-  end
-  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-  if row ~= anchor.cursor[1] or col ~= anchor.cursor[2] then
-    M.invalidate()
-  end
-end
-
 ---@param opts { manual?: boolean, gen: integer }
 function M.request_completion(opts)
   if not state.config.enabled then
@@ -150,6 +138,22 @@ function M.on_text_changed()
       M.request_completion({ manual = false, gen = gen })
     end)
   end)
+end
+
+---A completion belongs to the cursor position it was requested at. Moving in
+---insert mode asks again for the new position.
+function M.on_cursor_moved(event)
+  local anchor = state.anchor
+  if anchor then
+    local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+    if row == anchor.cursor[1] and col == anchor.cursor[2] then
+      return
+    end
+    M.invalidate()
+  end
+  if event.event == "CursorMovedI" then
+    M.on_text_changed()
+  end
 end
 
 function M.complete_now()
